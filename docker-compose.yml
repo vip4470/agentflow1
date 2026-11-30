@@ -1,0 +1,63 @@
+# Always-on stack:   docker compose up -d --build      ->  UI http://localhost:8080   API http://localhost:8000/docs
+# Logs:              docker compose logs -f backend
+# Status/health:     docker compose ps
+#
+# Operations features: restart on crash/reboot, health checks, rotated logs, Postgres volume, backups (ops/backup.sh).
+# Keep API keys out of this file: put them in .env (git-ignored) or use docker-compose.secrets.yml.
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "5" }   # logs never fill the disk
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: agentflow
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-agentflow}
+      POSTGRES_DB: agentflow
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U agentflow"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    logging: *logging
+
+  backend:
+    build: ./backend
+    restart: unless-stopped
+    environment:
+      AGENTFLOW_DATABASE_URL: postgresql+psycopg2://agentflow:${POSTGRES_PASSWORD:-agentflow}@db:5432/agentflow
+      AGENTFLOW_LLM_PROVIDER: ${AGENTFLOW_LLM_PROVIDER:-mock}
+      AGENTFLOW_LLM_MODEL: ${AGENTFLOW_LLM_MODEL:-gpt-4o-mini}
+      AGENTFLOW_LLM_API_KEY: ${AGENTFLOW_LLM_API_KEY:-}
+      AGENTFLOW_LLM_BASE_URL: ${AGENTFLOW_LLM_BASE_URL:-}
+      AGENTFLOW_API_KEY: ${AGENTFLOW_API_KEY:-}
+      AGENTFLOW_ALERT_WEBHOOK_URL: ${AGENTFLOW_ALERT_WEBHOOK_URL:-}
+      AGENTFLOW_MAX_TOKENS_PER_RUN: ${AGENTFLOW_MAX_TOKENS_PER_RUN:-20000}
+      AGENTFLOW_SCHEDULER_ENABLED: "true"
+      AGENTFLOW_CORS_ORIGINS: http://localhost:8080
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "8000:8000"
+    read_only: true            # container filesystem is immutable
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging: *logging
+
+  frontend:
+    build: ./frontend
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      - "8080:80"
+    logging: *logging
+
+volumes:
+  pgdata:
